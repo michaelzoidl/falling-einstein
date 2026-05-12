@@ -1,0 +1,880 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Zehner-Runner — Einstein</title>
+<style>
+  :root {
+    --sky: #87ceeb;
+    --fg: #1a1a2e;
+    --accent: #ff7a00;
+    --paper: #fffaf0;
+    --muted: #4a5568;
+    --ok: #2e7d32;
+    --bad: #b71c1c;
+    --info: #1976d2;
+  }
+  html, body { margin: 0; height: 100%; background: var(--sky); color: var(--fg);
+    font-family: ui-rounded, ui-sans-serif, system-ui, -apple-system, "SF Pro Rounded", sans-serif;
+    overflow: hidden; }
+  #game { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  .hud { position: fixed; pointer-events: none; user-select: none;
+    text-shadow: 0 1px 0 rgba(255,255,255,.55); font-weight: 800; }
+  #topL { top: 16px; left: 22px; font-size: 13px; color: rgba(0,0,0,.55); letter-spacing: .5px; text-transform: uppercase; }
+  #topL .v { color: var(--fg); font-size: 38px; font-weight: 900; letter-spacing: 0; line-height: 1; text-transform: none; }
+  #topR { top: 16px; right: 22px; text-align: right; font-size: 13px; color: rgba(0,0,0,.55); letter-spacing: .5px; text-transform: uppercase; }
+  #topR .t { color: var(--fg); font-size: 38px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1; text-transform: none; }
+  #topR .extras { margin-top: 10px; color: rgba(0,0,0,.7); font-size: 12px; font-weight: 800; text-transform: none; letter-spacing: 0; }
+  #topC { top: 16px; left: 50%; transform: translateX(-50%); text-align: center; font-size: 13px; color: rgba(0,0,0,.55); letter-spacing: .5px; text-transform: uppercase; }
+  #topC .v { color: var(--accent); font-size: 42px; font-weight: 900; letter-spacing: 0; line-height: 1; text-transform: none; }
+  #topC .delta { margin-top: 4px; font-size: 16px; font-weight: 900; text-transform: none; letter-spacing: 0; }
+  #topC .delta.pos  { color: var(--ok); }
+  #topC .delta.neg  { color: var(--bad); }
+  #topC .delta.zero { color: var(--info); }
+  #center { left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; pointer-events: auto; }
+  #center .panel { display: inline-block; background: var(--paper); border: 4px solid #1a1a2e;
+    border-radius: 22px; padding: 24px 30px; max-width: 480px;
+    box-shadow: 0 6px 0 rgba(0,0,0,.25); }
+  h1 { margin: 0 0 8px; font-size: 28px; font-weight: 900; letter-spacing: -.5px; }
+  p { margin: 8px 0; color: var(--muted); font-size: 14px; line-height: 1.5; font-weight: 600; }
+  button { margin-top: 14px; background: var(--accent); color: #fff; border: 3px solid #1a1a2e;
+    padding: 12px 24px; border-radius: 14px; font-weight: 900; font-size: 17px; cursor: pointer;
+    box-shadow: 0 4px 0 #1a1a2e; transition: transform .05s, box-shadow .05s;
+    font-family: inherit; }
+  button:active { transform: translateY(3px); box-shadow: 0 1px 0 #1a1a2e; }
+  kbd { background: #fff; border: 2px solid #1a1a2e; border-bottom-width: 3px;
+    border-radius: 6px; padding: 2px 8px; font-family: ui-monospace, monospace; font-size: 12px;
+    color: var(--fg); font-weight: 700; }
+  #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .25s; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="flash"></div>
+
+<div class="hud" id="topL">
+  Aufgaben<br /><span class="v" id="rounds">0</span>
+  <div class="extras">Stufe: <span id="stage">1</span> — <span id="stageLabel">Verliebte Zahlen</span></div>
+</div>
+<div class="hud" id="topR">
+  Zeit<br /><span class="t" id="time">0.0</span>s
+  <div class="extras">Beste: <span id="best">—</span></div>
+</div>
+
+<div class="hud" id="center">
+  <div class="panel" id="panel">
+    <h1 id="title">Zehner-Runner</h1>
+    <p id="subtitle">
+      Start mit den <b>Verliebten Zahlen</b> (Paare die zusammen 10 ergeben).
+      Alle 30 Sekunden wird's etwas schwerer — bis zum vollen Zehnerübergang.
+      Vier Antworten pro Aufgabe, fahr in die Spur mit dem richtigen Ergebnis.<br />
+      Antworten bleiben immer ≤ 20. Falsche Spur — Spiel vorbei.
+    </p>
+    <p>Steuerung: <kbd>←</kbd> <kbd>→</kbd> (Spur), <kbd>↑</kbd> schneller, <kbd>↓</kbd> langsamer, <kbd>Leertaste</kbd> Pause.</p>
+    <button id="startBtn">Start</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const cvs = document.getElementById('game');
+  const ctx = cvs.getContext('2d');
+  const timeEl   = document.getElementById('time');
+  const bestEl   = document.getElementById('best');
+  const roundsEl = document.getElementById('rounds');
+  const panel    = document.getElementById('panel');
+  const startBtn = document.getElementById('startBtn');
+  const flash    = document.getElementById('flash');
+
+  let DPR = Math.min(2, window.devicePixelRatio || 1);
+  let W = 0, H = 0;
+  function resize() {
+    DPR = Math.min(2, window.devicePixelRatio || 1);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cvs.width  = Math.floor(W * DPR);
+    cvs.height = Math.floor(H * DPR);
+    cvs.style.width  = W + 'px';
+    cvs.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---- Game state ----
+  const LANES = 4;
+  const LANE_WIDTH = 150;
+  const storedBest = parseFloat(localStorage.getItem('zehnerRunnerBestRound') || 'NaN');
+  const state = {
+    running: false,
+    paused: false,
+    pausedAt: 0,
+    sessionStartedAt: 0,
+    elapsed: 0,
+    lane: 1,
+    laneAnim: 1,
+    speed: 60,
+    speedMod: 1.0,
+    stage: 0,
+    obstacles: [],
+    trees: [],
+    clouds: [],
+    floats: [],
+    distance: 0,
+    runPhase: 0,
+    spawnCursor: -160,
+    rounds: 0,
+    roundStartedAt: 0,
+    roundTime: 0,
+    bestRound: Number.isFinite(storedBest) ? storedBest : null,
+  };
+  bestEl.textContent = state.bestRound !== null ? state.bestRound.toFixed(1) + 's' : '—';
+
+  // ---- Difficulty ----
+  // Stage 0 (0-30s): Verliebte Zahlen — pairs that sum to exactly 10.
+  // Each subsequent stage widens the sum range. Answers stay ≤ 20.
+  const STAGES = [
+    { sumRange: [10, 10], aRange: [1, 9], speed: 55, label: 'Verliebte Zahlen' },
+    { sumRange: [8, 12],  aRange: [2, 9], speed: 62, label: 'Rund um die 10'   },
+    { sumRange: [11, 14], aRange: [3, 9], speed: 70, label: 'Zehnerübergang ↑' },
+    { sumRange: [13, 17], aRange: [4, 9], speed: 80, label: 'Zehnerübergang ↑↑'},
+    { sumRange: [11, 18], aRange: [3, 9], speed: 90, label: 'Alles gemischt'   },
+  ];
+  function difficultyAt(t) {
+    const stage = Math.min(STAGES.length - 1, Math.floor(t / 30));
+    return { ...STAGES[stage], stage };
+  }
+
+  function randInt(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+
+  // ---- Generation ----
+  function generateProblem() {
+    const diff = difficultyAt(state.elapsed);
+    const [sumLo, sumHi] = diff.sumRange;
+    const [aLo, aHi] = diff.aRange;
+
+    let a, b, sum;
+    let attempts = 0;
+    do {
+      a = randInt(aLo, aHi);
+      sum = randInt(sumLo, sumHi);
+      b = sum - a;
+      attempts++;
+    } while ((b < 1 || b > 9 || sum > 20) && attempts < 60);
+    if (b < 1 || b > 9 || sum > 20) { a = 5; b = 5; sum = 10; }
+    const answer = sum;
+
+    // Distractors: typical 10er-rule mistakes, bounded 1..20, never the answer.
+    const choices = new Set([answer]);
+    const candidates = [
+      answer - 1, answer + 1,    // off-by-one (carry)
+      answer - 10, answer + 10,  // forgot the ten / added an extra ten
+      a, b,                       // grabs one of the addends
+      Math.abs(a - b),           // subtracted instead
+    ].filter(v => v >= 1 && v <= 20 && v !== answer);
+
+    while (choices.size < LANES && candidates.length) {
+      const idx = Math.floor(Math.random() * candidates.length);
+      choices.add(candidates.splice(idx, 1)[0]);
+    }
+    // Fill any remaining slots with nearby unique values in [1, 20].
+    for (let bump = 2; choices.size < LANES && bump < 20; bump++) {
+      for (const sign of [-1, 1]) {
+        const v = answer + sign * bump;
+        if (v >= 1 && v <= 20 && !choices.has(v)) { choices.add(v); break; }
+      }
+    }
+
+    const shuffled = [...choices];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+
+    return { a, b, answer, values: shuffled };
+  }
+
+  function spawnProblem() {
+    const problem = generateProblem();
+    state.obstacles.push({
+      kind: 'problem',
+      y: state.spawnCursor,
+      a: problem.a,
+      b: problem.b,
+      answer: problem.answer,
+      values: problem.values,
+      passed: false,
+    });
+    state.spawnCursor -= ROW_SPACING;
+  }
+
+  const ROW_SPACING = 360;
+
+  // ---- Scenery ----
+  const HORIZON_FRAC = 0.34;
+  function horizonY() { return H * HORIZON_FRAC; }
+  function baseY()    { return H + 30; }
+
+  function initScenery() {
+    state.trees.length = 0;
+    for (let i = 0; i < 26; i++) state.trees.push(makeTree(-i * 110 + 600));
+    state.clouds.length = 0;
+    for (let i = 0; i < 7; i++) {
+      state.clouds.push({
+        x: Math.random() * (W + 200) - 100,
+        y: 30 + Math.random() * Math.max(60, horizonY() - 80),
+        scale: 0.55 + Math.random() * 0.85,
+        speed: 5 + Math.random() * 10,
+      });
+    }
+  }
+  function makeTree(y) {
+    return {
+      y,
+      side: Math.random() < 0.5 ? -1 : 1,
+      offset: 380 + Math.random() * 280,
+      variant: Math.floor(Math.random() * 3),
+      heightV: 0.85 + Math.random() * 0.4,
+    };
+  }
+
+  // ---- Input ----
+  function moveLane(d) {
+    if (!state.running || state.paused) return;
+    state.lane = Math.max(0, Math.min(LANES - 1, state.lane + d));
+  }
+  const keysDown = new Set();
+  function togglePause() {
+    if (!state.running) return;
+    if (state.paused) {
+      // Shift timestamps so the pause doesn't count toward elapsed/round time
+      const pauseDur = performance.now() - state.pausedAt;
+      state.sessionStartedAt += pauseDur;
+      state.roundStartedAt += pauseDur;
+      state.paused = false;
+      lastT = performance.now();
+      requestAnimationFrame(loop);
+    } else {
+      state.paused = true;
+      state.pausedAt = performance.now();
+      render();
+    }
+  }
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat) {
+      // Still want held arrows for speed tracked, but don't trigger lane moves repeatedly
+      keysDown.add(e.key);
+      return;
+    }
+    keysDown.add(e.key);
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') moveLane(-1);
+    else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') moveLane(1);
+    else if (e.key === 'p' || e.key === 'P') togglePause();
+    else if (e.key === ' ') {
+      if (!state.running) startGame();
+      else togglePause();
+    }
+    else if (e.key === 'Enter') { if (!state.running) startGame(); }
+  });
+  window.addEventListener('keyup', (e) => { keysDown.delete(e.key); });
+  window.addEventListener('blur', () => {
+    keysDown.clear();
+    if (state.running && !state.paused) togglePause();
+  });
+  cvs.addEventListener('pointerdown', (e) => {
+    if (!state.running || state.paused) return;
+    if (e.clientX < W / 2) moveLane(-1); else moveLane(1);
+  });
+
+  // ---- Game flow ----
+  function startGame() {
+    state.running = true;
+    state.paused = false;
+    state.sessionStartedAt = performance.now();
+    state.elapsed = 0;
+    state.stage = 0;
+    state.speedMod = 1.0;
+    state.lane = 1;
+    state.laneAnim = 1;
+    state.obstacles.length = 0;
+    state.floats.length = 0;
+    state.distance = 0;
+    state.spawnCursor = -40;
+    state.rounds = 0;
+    initScenery();
+
+    state.roundStartedAt = performance.now();
+    state.roundTime = 0;
+
+    // Spawn the first two problems so the player can read them as they descend
+    spawnProblem();
+    spawnProblem();
+
+    document.getElementById('title').textContent = 'Zehner-Runner';
+    startBtn.textContent = 'Start';
+    panel.parentElement.classList.add('hidden');
+    updateHUD();
+    lastT = performance.now();
+    requestAnimationFrame(loop);
+  }
+  startBtn.addEventListener('click', startGame);
+
+  function completeRound() {
+    const roundTime = (performance.now() - state.roundStartedAt) / 1000;
+    state.rounds += 1;
+    let isBest = false;
+    if (state.bestRound === null || roundTime < state.bestRound) {
+      state.bestRound = roundTime;
+      localStorage.setItem('zehnerRunnerBestRound', roundTime.toFixed(2));
+      bestEl.textContent = roundTime.toFixed(1) + 's';
+      isBest = true;
+    }
+    roundsEl.textContent = state.rounds;
+
+    const playerY = H - 140;
+    if (isBest) {
+      state.floats.push({
+        x: W / 2, y: playerY - 100, t: 0,
+        text: 'BESTZEIT!', color: '#ffd54a', size: 44,
+      });
+    }
+    flashColor('rgba(76,175,80,.35)');
+    state.roundStartedAt = performance.now();
+    state.roundTime = 0;
+  }
+
+  function flashColor(c) {
+    flash.style.background = c;
+    flash.style.opacity = '0.5';
+    setTimeout(() => { flash.style.opacity = '0'; }, 200);
+  }
+
+  function gameOver(problem, chosen) {
+    state.running = false;
+    flashColor('rgba(183,28,28,.5)');
+    const playerY = H - 140;
+    state.floats.push({
+      x: W / 2, y: playerY - 100, t: 0,
+      text: 'FALSCH!',
+      color: '#ff8a8a',
+      size: 46,
+    });
+    document.getElementById('title').textContent = 'Vorbei!';
+    const correct = problem ? `${problem.a} + ${problem.b} = <b>${problem.answer}</b>` : '';
+    const chose = (chosen !== undefined && chosen !== null) ? `Du hast <b>${chosen}</b> gewählt.` : '';
+    document.getElementById('subtitle').innerHTML =
+      `${correct} ${chose}<br />Geschaffte Aufgaben: <b>${state.rounds}</b>.`;
+    startBtn.textContent = 'Nochmal';
+    panel.parentElement.classList.remove('hidden');
+    render();
+  }
+
+  // ---- HUD ----
+  const stageEl = document.getElementById('stage');
+  const stageLabelEl = document.getElementById('stageLabel');
+  function updateHUD() {
+    roundsEl.textContent = state.rounds;
+    const s = STAGES[state.stage];
+    stageEl.textContent = state.stage + 1;
+    stageLabelEl.textContent = s.label;
+  }
+
+  // ---- Loop ----
+  let lastT = 0;
+  function loop(now) {
+    if (!state.running) return;
+    if (state.paused) { render(); return; }
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  function update(dt) {
+    const now = performance.now();
+    state.elapsed = (now - state.sessionStartedAt) / 1000;
+    state.roundTime = (now - state.roundStartedAt) / 1000;
+    timeEl.textContent = state.roundTime.toFixed(1);
+
+    const diff = difficultyAt(state.elapsed);
+    state.stage = diff.stage;
+    // Player can sprint (↑/W) or slow down (↓/S). Slow wins if both held.
+    let mod = 1.0;
+    if (keysDown.has('ArrowDown') || keysDown.has('s') || keysDown.has('S')) mod = 0.35;
+    else if (keysDown.has('ArrowUp') || keysDown.has('w') || keysDown.has('W')) mod = 1.8;
+    state.speedMod = mod;
+    state.speed = diff.speed * mod;
+
+    state.distance += state.speed * dt;
+    state.runPhase += dt * 7 * Math.max(0.4, mod);
+    state.laneAnim += (state.lane - state.laneAnim) * Math.min(1, dt * 14);
+
+    const advance = state.speed * dt;
+    for (const o of state.obstacles) o.y += advance;
+    state.spawnCursor += advance;
+
+    for (const t of state.trees) {
+      t.y += advance;
+      if (t.y > baseY() + 80) Object.assign(t, makeTree(t.y - 26 * 110));
+    }
+    for (const c of state.clouds) {
+      c.x += c.speed * dt;
+      if (c.x - 110 * c.scale > W) c.x = -120 * c.scale;
+    }
+    for (const f of state.floats) { f.t += dt; f.y -= dt * 60; }
+    state.floats = state.floats.filter(f => f.t < 1.6);
+
+    // Problem-row collisions: answer must match.
+    const playerY = H - 140;
+    for (const o of state.obstacles) {
+      if (o.passed) continue;
+      if (o.y < playerY - 24 || o.y > playerY + 18) continue;
+      const lane = Math.round(state.laneAnim);
+      o.passed = true;
+      const chosen = o.values[lane];
+      if (chosen === o.answer) {
+        state.floats.push({
+          x: W / 2, y: playerY - 60, t: 0,
+          text: '✓ ' + chosen,
+          color: '#74e08a',
+          size: 44,
+        });
+        completeRound();
+        spawnProblem();
+      } else {
+        state.floats.push({
+          x: W / 2, y: playerY - 60, t: 0,
+          text: '✗ ' + chosen,
+          color: '#ff8a8a',
+          size: 44,
+        });
+        gameOver(o, chosen);
+        return;
+      }
+    }
+
+    updateHUD();
+    state.obstacles = state.obstacles.filter(o => o.y < H + 200);
+  }
+
+  // ---- Projection ----
+  function zFromY(y) { return Math.max(0, Math.min(1, (y - horizonY()) / (baseY() - horizonY()))); }
+  function scaleAt(y) { return 0.7 + zFromY(y) * 0.3; } // mild perspective for linear feel
+  function projectX(worldOffset, y) { return W / 2 + worldOffset * scaleAt(y); }
+  function laneOffset(lane) { return (lane - (LANES - 1) / 2) * LANE_WIDTH; }
+  function projectLaneX(lane, y) { return projectX(laneOffset(lane), y); }
+
+  // ---- Render ----
+  function render() {
+    drawSky();
+    drawSun();
+    drawClouds();
+    drawMountains();
+    drawGround();
+    drawPath();
+
+    const items = [];
+    for (const t of state.trees) {
+      if (t.y >= horizonY() - 8 && t.y <= baseY() + 80) items.push({ k: 'tree', y: t.y, ref: t });
+    }
+    for (const o of state.obstacles) {
+      if (o.y >= horizonY() - 30 && o.y <= H + 100) items.push({ k: o.kind, y: o.y, ref: o });
+    }
+    items.sort((a, b) => a.y - b.y);
+    for (const it of items) {
+      if (it.k === 'tree') {
+        const t = it.ref;
+        const s = scaleAt(t.y);
+        const x = projectX(t.side * t.offset, t.y);
+        drawTree(x, t.y, s * t.heightV, t.variant);
+      } else if (it.k === 'problem') drawProblemRow(it.ref);
+    }
+
+    drawEinstein();
+    drawFloats();
+    drawForeground();
+    if (state.paused) drawPauseOverlay();
+  }
+
+  function drawPauseOverlay() {
+    ctx.fillStyle = 'rgba(0,0,0,.45)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.fillStyle = '#fffaf0';
+    const w = 320, h = 130;
+    roundRect(ctx, -w/2, -h/2, w, h, 18); ctx.fill();
+    ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 5; ctx.stroke();
+    ctx.fillStyle = '#1a1a2e';
+    ctx.font = '900 48px ui-rounded, ui-sans-serif, system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('PAUSE', 0, -14);
+    ctx.font = '700 16px ui-rounded, ui-sans-serif, system-ui, sans-serif';
+    ctx.fillText('Leertaste zum Weiterspielen', 0, 30);
+    ctx.restore();
+  }
+
+  function drawSky() {
+    const g = ctx.createLinearGradient(0, 0, 0, horizonY() + 10);
+    g.addColorStop(0, '#5fb8e8');
+    g.addColorStop(1, '#d8f0fa');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, horizonY() + 10);
+  }
+  function drawSun() {
+    const sx = W * 0.78, sy = horizonY() * 0.5;
+    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, 200);
+    g.addColorStop(0, 'rgba(255,232,115,.55)');
+    g.addColorStop(1, 'rgba(255,232,115,0)');
+    ctx.fillStyle = g; ctx.fillRect(sx - 220, sy - 220, 440, 440);
+    ctx.fillStyle = '#ffd84a';
+    ctx.beginPath(); ctx.arc(sx, sy, 38, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffba00'; ctx.lineWidth = 2; ctx.stroke();
+  }
+  function drawClouds() {
+    for (const c of state.clouds) {
+      ctx.save();
+      ctx.translate(c.x, c.y); ctx.scale(c.scale, c.scale);
+      ctx.fillStyle = 'rgba(255,255,255,.96)';
+      ctx.beginPath();
+      ctx.arc(-30, 0, 22, 0, Math.PI * 2);
+      ctx.arc(0, -10, 28, 0, Math.PI * 2);
+      ctx.arc(28, 0, 22, 0, Math.PI * 2);
+      ctx.arc(8, 12, 20, 0, Math.PI * 2);
+      ctx.arc(-15, 12, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.05)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.restore();
+    }
+  }
+  function drawMountains() {
+    const hY = horizonY();
+    ctx.fillStyle = '#8aa3bf';
+    ctx.beginPath(); ctx.moveTo(0, hY + 1);
+    for (let i = 0; i <= 9; i++) {
+      const x = (i / 9) * W;
+      ctx.lineTo(x, hY - (30 + ((i * 7919) % 70)));
+      ctx.lineTo((i + 0.5) / 9 * W, hY - (12 + ((i * 1549) % 36)));
+    }
+    ctx.lineTo(W, hY + 1); ctx.closePath(); ctx.fill();
+
+    ctx.fillStyle = '#6b8a72';
+    ctx.beginPath(); ctx.moveTo(0, hY + 1);
+    for (let i = 0; i <= 6; i++) {
+      const x = (i / 6) * W;
+      ctx.lineTo(x, hY - (16 + ((i * 4561) % 44)));
+    }
+    ctx.lineTo(W, hY + 1); ctx.closePath(); ctx.fill();
+  }
+  function drawGround() {
+    const g = ctx.createLinearGradient(0, horizonY(), 0, baseY());
+    g.addColorStop(0, '#88c66c');
+    g.addColorStop(1, '#3f7a2c');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, horizonY(), W, baseY() - horizonY());
+    ctx.fillStyle = 'rgba(40,80,30,.25)';
+    for (let i = 0; i < 30; i++) {
+      const t = (i * 137 + state.distance * 0.1) % W;
+      const y = horizonY() + 2 + (i * 17) % 6;
+      ctx.fillRect(t, y, 6, 2);
+    }
+  }
+  function drawPath() {
+    const cx = W / 2;
+    const hY = horizonY();
+    const bY = baseY();
+    const halfBottom = 320 * scaleAt(bY);
+    const halfTop    = 320 * scaleAt(hY);
+
+    const g = ctx.createLinearGradient(0, hY, 0, bY);
+    g.addColorStop(0, '#dcb98a');
+    g.addColorStop(1, '#a3804f');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(cx - halfTop, hY); ctx.lineTo(cx + halfTop, hY);
+    ctx.lineTo(cx + halfBottom, bY); ctx.lineTo(cx - halfBottom, bY);
+    ctx.closePath(); ctx.fill();
+
+    ctx.strokeStyle = 'rgba(0,0,0,.18)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - halfTop, hY); ctx.lineTo(cx - halfBottom, bY);
+    ctx.moveTo(cx + halfTop, hY); ctx.lineTo(cx + halfBottom, bY);
+    ctx.stroke();
+
+    const rungSpacing = 90;
+    const scroll = state.distance % rungSpacing;
+    for (let i = 0; i < 18; i++) {
+      const screenY = bY - i * rungSpacing + scroll;
+      if (screenY < hY || screenY > bY) continue;
+      const tt = zFromY(screenY);
+      const half = 320 * scaleAt(screenY);
+      ctx.strokeStyle = `rgba(80,50,20,${0.06 + tt * 0.22})`;
+      ctx.lineWidth = 1 + tt * 2.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - half * 0.92, screenY);
+      ctx.lineTo(cx + half * 0.92, screenY);
+      ctx.stroke();
+    }
+
+    for (let i = 1; i < LANES; i++) {
+      const off = laneOffset(i) - LANE_WIDTH / 2;
+      ctx.setLineDash([12, 16]);
+      ctx.lineDashOffset = -state.distance * 0.6;
+      ctx.strokeStyle = 'rgba(255,255,255,.45)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(projectX(off, hY), hY);
+      ctx.lineTo(projectX(off, bY), bY);
+      ctx.stroke();
+      ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    }
+  }
+
+  function drawTree(x, y, s, variant) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(0,0,0,.28)';
+    ctx.beginPath(); ctx.ellipse(0, 6 * s, 32 * s, 8 * s, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#5a3a1a';
+    ctx.fillRect(-7 * s, -34 * s, 14 * s, 44 * s);
+    ctx.strokeStyle = '#3a2410'; ctx.lineWidth = 1.2;
+    ctx.strokeRect(-7 * s, -34 * s, 14 * s, 44 * s);
+
+    if (variant === 2) {
+      ctx.fillStyle = '#22552a';
+      for (let layer = 0; layer < 3; layer++) {
+        const yT = -30 - layer * 26;
+        const w = 36 - layer * 8;
+        ctx.beginPath();
+        ctx.moveTo(-w * s, (yT + 4) * s);
+        ctx.lineTo(0, (yT - 26) * s);
+        ctx.lineTo(w * s, (yT + 4) * s);
+        ctx.closePath(); ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = variant === 0 ? '#2e6a2a' : '#3d8534';
+      ctx.beginPath();
+      ctx.arc(-22 * s, -46 * s, 26 * s, 0, Math.PI * 2);
+      ctx.arc( 22 * s, -46 * s, 26 * s, 0, Math.PI * 2);
+      ctx.arc( 0,      -72 * s, 32 * s, 0, Math.PI * 2);
+      ctx.arc( 0,      -40 * s, 28 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.1)'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.16)';
+      ctx.beginPath(); ctx.arc(-10 * s, -78 * s, 13 * s, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawProblemRow(o) {
+    if (o.y < horizonY() - 30) return;
+    const s = scaleAt(o.y);
+    const playerLane = Math.round(state.laneAnim);
+
+    // Problem banner above the answer tiles (e.g. "8 + 5 = ?")
+    if (!o.passed) {
+      ctx.save();
+      const bx = W / 2;
+      const by = o.y - 180 * s;
+      ctx.translate(bx, by);
+      ctx.scale(s, s);
+      const bw = 260, bh = 76;
+      ctx.fillStyle = 'rgba(0,0,0,.18)';
+      roundRect(ctx, -bw/2 + 4, -bh/2 + 6, bw, bh, 16); ctx.fill();
+      ctx.fillStyle = '#fffaf0';
+      roundRect(ctx, -bw/2, -bh/2, bw, bh, 16); ctx.fill();
+      ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 5; ctx.stroke();
+      ctx.fillStyle = '#1a1a2e';
+      ctx.font = '900 44px ui-rounded, ui-sans-serif, system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(`${o.a} + ${o.b} = ?`, 0, 4);
+      ctx.restore();
+    }
+
+    for (let i = 0; i < LANES; i++) {
+      const x = projectLaneX(i, o.y);
+      const text = String(o.values[i]);
+      const isHover = (i === playerLane) && !o.passed;
+
+      ctx.fillStyle = 'rgba(0,0,0,.25)';
+      ctx.beginPath(); ctx.ellipse(x, o.y + 4 * s, 50 * s, 8 * s, 0, 0, Math.PI * 2); ctx.fill();
+
+      ctx.save();
+      ctx.translate(x, o.y - 70 * s);
+
+      ctx.strokeStyle = 'rgba(0,0,0,.22)';
+      ctx.lineWidth = 1.5 * s;
+      ctx.beginPath();
+      ctx.moveTo(0, -120 * s);
+      ctx.lineTo(0, -38 * s);
+      ctx.stroke();
+
+      ctx.scale(s, s);
+      const w = 130, h = 80;
+
+      if (isHover) {
+        ctx.fillStyle = '#ff7a00';
+        roundRect(ctx, -w/2 - 8, -h/2 - 8, w + 16, h + 16, 18);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = 'rgba(0,0,0,.18)';
+      roundRect(ctx, -w/2 + 4, -h/2 + 6, w, h, 14); ctx.fill();
+      ctx.fillStyle = o.passed ? '#cdb88e' : (isHover ? '#e6f4ff' : '#7dd3fc');
+      roundRect(ctx, -w/2, -h/2, w, h, 14); ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = o.passed ? '#7a6243' : '#1a1a2e';
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.32)';
+      roundRect(ctx, -w/2 + 8, -h/2 + 7, w - 16, 12, 6); ctx.fill();
+      ctx.fillStyle = o.passed ? '#5a4a30' : '#0b3a5b';
+      ctx.font = '900 46px ui-rounded, ui-sans-serif, system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(text, 0, 4);
+      ctx.restore();
+    }
+  }
+
+  function drawEinstein() {
+    const y = H - 140;
+    const x = projectLaneX(state.laneAnim, y);
+    const s = scaleAt(y) * 0.95;
+    const phase = state.runPhase;
+    const legSwing = Math.sin(phase * 2);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,.45)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 36 * s, 38 * s, 9 * s, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+
+    ctx.fillStyle = '#2c2c2c';
+    const lOff = legSwing * 9;
+    ctx.fillRect(-12, 12 - lOff, 9, 28);
+    ctx.fillRect(2, 12 + lOff, 9, 28);
+    ctx.fillStyle = '#3a210a';
+    roundRect(ctx, -14, 38 - lOff, 13, 6, 2); ctx.fill();
+    roundRect(ctx,  0, 38 + lOff, 13, 6, 2); ctx.fill();
+
+    ctx.fillStyle = '#fff';
+    roundRect(ctx, -22, -16, 44, 36, 7); ctx.fill();
+    ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-5, -16); ctx.lineTo(-9, 18);
+    ctx.moveTo( 5, -16); ctx.lineTo( 9, 18);
+    ctx.stroke();
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(8, 4, 10, 8);
+    ctx.fillStyle = '#1a1a2e';
+    ctx.beginPath(); ctx.arc(0, -2, 1.6, 0, Math.PI*2); ctx.arc(0, 8, 1.6, 0, Math.PI*2); ctx.fill();
+
+    const armSwing = -legSwing;
+    [-1, 1].forEach(side => {
+      ctx.save();
+      ctx.translate(side * 22, -10);
+      ctx.rotate(side * armSwing * 0.5);
+      ctx.fillStyle = '#fff';
+      roundRect(ctx, -5, 0, 10, 24, 4); ctx.fill();
+      ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#f3d2a7';
+      ctx.beginPath(); ctx.arc(0, 26, 4.5, 0, Math.PI*2); ctx.fill();
+      ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.restore();
+    });
+
+    ctx.fillStyle = '#f3d2a7';
+    ctx.fillRect(-4, -22, 8, 8);
+    ctx.beginPath(); ctx.arc(0, -33, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-17, -32, 3, 0, Math.PI * 2);
+    ctx.arc( 17, -32, 3, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = '#f4f4f4';
+    ctx.beginPath();
+    ctx.arc(-16, -42, 11, 0, Math.PI*2);
+    ctx.arc(-7,  -52, 12, 0, Math.PI*2);
+    ctx.arc( 3,  -54, 13, 0, Math.PI*2);
+    ctx.arc(12,  -50, 12, 0, Math.PI*2);
+    ctx.arc(19,  -41, 11, 0, Math.PI*2);
+    ctx.arc(-21, -34, 10, 0, Math.PI*2);
+    ctx.arc( 21, -32, 10, 0, Math.PI*2);
+    ctx.fill();
+    ctx.strokeStyle = '#bdbdbd'; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.fillStyle = 'rgba(0,0,0,.08)';
+    ctx.beginPath(); ctx.arc(-2, -38, 17, 0.1*Math.PI, 0.9*Math.PI); ctx.fill();
+
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(-6, -32, 3.4, 0, Math.PI*2); ctx.arc( 6, -32, 3.4, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#1a1a2e';
+    ctx.beginPath(); ctx.arc(-6, -32, 1.7, 0, Math.PI*2); ctx.arc( 6, -32, 1.7, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#cfcfcf';
+    ctx.beginPath();
+    ctx.ellipse(-7, -38, 5, 1.6, 0.05, 0, Math.PI*2);
+    ctx.ellipse( 7, -38, 5, 1.6, -0.05, 0, Math.PI*2);
+    ctx.fill();
+
+    ctx.fillStyle = '#cccccc';
+    ctx.beginPath();
+    ctx.ellipse(-5, -23, 7, 3.2, -0.3, 0, Math.PI*2);
+    ctx.ellipse( 5, -23, 7, 3.2,  0.3, 0, Math.PI*2);
+    ctx.fill();
+    ctx.strokeStyle = '#999'; ctx.lineWidth = 0.8; ctx.stroke();
+
+    ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.arc(0, -18, 2.2, 0, Math.PI); ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawFloats() {
+    for (const f of state.floats) {
+      const a = Math.max(0, 1 - f.t / 1.6);
+      const scale = 1 + f.t * 0.4;
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.translate(f.x, f.y);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = f.color || '#ffd54a';
+      ctx.strokeStyle = '#1a1a2e';
+      ctx.lineWidth = 5; ctx.lineJoin = 'round';
+      ctx.font = `900 ${f.size || 40}px ui-rounded, ui-sans-serif, system-ui, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.strokeText(f.text, 0, 0);
+      ctx.fillText(f.text, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  function drawForeground() {
+    const v = ctx.createRadialGradient(W/2, H*0.55, Math.min(W,H)*0.55, W/2, H*0.55, Math.max(W,H)*0.85);
+    v.addColorStop(0, 'rgba(0,0,0,0)');
+    v.addColorStop(1, 'rgba(0,0,0,.22)');
+    ctx.fillStyle = v;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y,     x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x,     y + h, r);
+    ctx.arcTo(x,     y + h, x,     y,     r);
+    ctx.arcTo(x,     y,     x + w, y,     r);
+    ctx.closePath();
+  }
+
+  initScenery();
+  render();
+})();
+</script>
+</body>
+</html>
